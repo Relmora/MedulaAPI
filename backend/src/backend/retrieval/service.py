@@ -1,0 +1,28 @@
+"""Authorize before invoking any retrieval channel."""
+
+from uuid import UUID
+
+from sqlalchemy.orm import Session
+
+from backend.knowledge_bases.service import get_knowledge_base
+from backend.models import User
+from backend.retrieval import lexical
+from backend.retrieval.schemas import SearchRequest, SearchResponse
+
+
+def search(
+    db: Session,
+    user: User,
+    workspace_id: UUID,
+    knowledge_base_id: UUID,
+    request: SearchRequest,
+) -> SearchResponse:
+    get_knowledge_base(db, user, workspace_id, knowledge_base_id)
+    hits = lexical.search(db, workspace_id, knowledge_base_id, request)
+    return SearchResponse(
+        knowledge_base_id=knowledge_base_id,
+        items=hits[: request.limit],
+        limit=request.limit,
+        offset=request.offset,
+        has_more=len(hits) > request.limit,
+    )

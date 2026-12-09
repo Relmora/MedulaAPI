@@ -395,3 +395,30 @@ Confirm persisted create/rename behavior, timezone-aware timestamps, and rejecti
 of workspace deletion while it contains a knowledge base. Unit/API tests use SQLite
 and do not establish PostgreSQL migration correctness. The frontend is implemented; frontend automated tests are deferred. Real PostgreSQL
 integration and remote CI verification remain pending; deletion, transfer, and document upload are out of scope.
+
+
+### Lexical retrieval (issue #40, first slice)
+
+`POST /workspaces/{workspace_id}/knowledge-bases/{knowledge_base_id}/search`
+uses the existing authenticated session and trusted-origin policy. Example body:
+
+```json
+{"query": "Who leads Orion?", "limit": 20, "offset": 0}
+```
+
+The response contains `knowledge_base_id`, `mode: "lexical"`, `items`, `limit`,
+`offset`, and `has_more`. Hits include document name/ID, chunk ID/index, text,
+PostgreSQL rank, content hash, and embedding configuration hash. Private object
+storage keys and vectors are not returned. Missing/foreign scopes return 404;
+unauthenticated requests return 401 and invalid bodies return 422.
+
+This baseline uses English `plainto_tsquery` (all non-stopword terms must match),
+`to_tsvector`, and `ts_rank_cd`; it is not BM25 or semantic question answering.
+Punctuation-only/stopword-only queries return no hits. Only STORED, READY documents
+are searched; partially processed documents are excluded. Ranking ties use the
+indexed row ID. Offset pagination is deterministic for an unchanged index.
+
+No migration is required for this slice: vectors are computed at query time.
+Before production, add a matching full-text GIN index through a reviewed migration,
+measure query plans/latency, and add query timeouts. Dense search, fusion, graph
+expansion, context assembly, and page/source-span provenance remain follow-ups.
