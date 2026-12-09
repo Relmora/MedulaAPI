@@ -14,6 +14,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -59,6 +60,11 @@ class IndexedChunk(Base):
             "knowledge_base_id",
         ),
         Index("ix_chunk_embeddings_document_id", "document_id"),
+        Index(
+            "ix_chunk_embeddings_text_gin",
+            text("to_tsvector('english'::regconfig, chunk_text)"),
+            postgresql_using="gin",
+        ).ddl_if(dialect="postgresql"),
         Index(
             "ix_chunk_embeddings_embedding_hnsw",
             "embedding",

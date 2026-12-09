@@ -7,10 +7,27 @@ from sqlalchemy.orm import Session
 from backend.knowledge_bases.service import get_knowledge_base
 from backend.models import User
 from backend.retrieval import context, dense, fusion, graph, lexical
-from backend.retrieval.schemas import SearchRequest, SearchResponse
+from backend.retrieval.schemas import (
+    ContextRequest,
+    ContextResponse,
+    SearchRequest,
+    SearchResponse,
+)
+from backend.retrieval.timeout import retrieval_timeout
 
 
 def search(
+    db: Session,
+    user: User,
+    workspace_id: UUID,
+    knowledge_base_id: UUID,
+    request: SearchRequest,
+) -> SearchResponse:
+    with retrieval_timeout(db):
+        return _search(db, user, workspace_id, knowledge_base_id, request)
+
+
+def _search(
     db: Session,
     user: User,
     workspace_id: UUID,
@@ -53,8 +70,8 @@ def search(
     )
 
 
-def retrieve_context(db, user, workspace_id, knowledge_base_id, request):
-    result = search(
+def _retrieve_context(db, user, workspace_id, knowledge_base_id, request):
+    result = _search(
         db,
         user,
         workspace_id,
@@ -69,3 +86,14 @@ def retrieve_context(db, user, workspace_id, knowledge_base_id, request):
         db, workspace_id, knowledge_base_id, result.items, request.max_facts
     )
     return context.assemble(knowledge_base_id, request, result.items, facts)
+
+
+def retrieve_context(
+    db: Session,
+    user: User,
+    workspace_id: UUID,
+    knowledge_base_id: UUID,
+    request: ContextRequest,
+) -> ContextResponse:
+    with retrieval_timeout(db):
+        return _retrieve_context(db, user, workspace_id, knowledge_base_id, request)

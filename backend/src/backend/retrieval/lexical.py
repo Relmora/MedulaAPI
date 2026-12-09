@@ -2,7 +2,7 @@
 
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import func, literal_column, select
 from sqlalchemy.orm import Session
 
 from backend.models import Document, IndexedChunk
@@ -13,8 +13,11 @@ def search_statement(
     workspace_id: UUID, knowledge_base_id: UUID, request: SearchRequest
 ):
     # Explicit configuration gives consistent stemming independent of DB defaults.
-    vector = func.to_tsvector("english", IndexedChunk.chunk_text)
-    query = func.plainto_tsquery("english", request.query)
+    # Keep the configuration literal so generic prepared plans can match the
+    # expression index; user-provided query text remains a bound parameter.
+    configuration = literal_column("'english'::regconfig")
+    vector = func.to_tsvector(configuration, IndexedChunk.chunk_text)
+    query = func.plainto_tsquery(configuration, request.query)
     score = func.ts_rank_cd(vector, query).label("score")
     return (
         select(

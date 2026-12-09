@@ -29,6 +29,8 @@ class Settings(BaseSettings):
     storage_bucket: str = ""
     gcp_project_id: str | None = None
 
+    retrieval_statement_timeout_ms: int = Field(default=5000, ge=1, le=120000)
+
     embedding_provider: Literal["vertex_ai"] = "vertex_ai"
     embedding_model: str = "gemini-embedding-001"
     embedding_dimensions: Literal[768] = 768

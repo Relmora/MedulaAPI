@@ -418,9 +418,9 @@ Punctuation-only/stopword-only queries return no hits. Only STORED, READY docume
 are searched; partially processed documents are excluded. Ranking ties use the
 indexed row ID. Offset pagination is deterministic for an unchanged index.
 
-No migration is required for this slice: vectors are computed at query time.
-Before production, add a matching full-text GIN index through a reviewed migration,
-measure query plans/latency, and add query timeouts. Dense search, fusion, graph
+Migration `e8f9a0b1c2d3` adds the matching English full-text GIN expression index.
+Apply it manually before measuring query plans/latency. Query timeouts remain
+a separate follow-up. Dense search, fusion, graph
 expansion, context assembly, and page/source-span provenance remain follow-ups.
 
 
@@ -487,3 +487,41 @@ can return no content. Each fact carries its own evidence even when its supporti
 chunk was not selected as a passage. This endpoint supplies context, not an
 LLM-generated answer. No migrations are required. Query plans, retrieval quality,
 latency/timeouts, and live provider/database integration remain release checks.
+
+
+### Apply the lexical GIN index migration manually
+
+From `backend/`, with the intended database configured:
+
+```bash
+uv run --locked alembic current
+uv run --locked alembic upgrade e8f9a0b1c2d3
+uv run --locked alembic current
+```
+
+Expected revision afterward: `e8f9a0b1c2d3`. The migration is already written;
+do not generate another revision. It follows `d7e8f9a0b1c2` and adds
+`ix_chunk_embeddings_text_gin` on `to_tsvector('english'::regconfig, chunk_text)`.
+The normal transactional build includes existing rows, blocks writes to the
+chunk table during creation, and should run with ingestion paused or during a
+maintenance window. New/updated rows maintain the index automatically; no
+re-ingestion is needed. The model only declares the index, and does not create
+it at application startup. SQLite test schema creation omits this PostgreSQL-only
+index. Index existence does not guarantee selection by the planner, especially
+on small tables; representative EXPLAIN ANALYZE verification remains pending.
+
+
+### Retrieval database timeouts
+
+`RETRIEVAL_STATEMENT_TIMEOUT_MS=5000` (1–120000 ms) limits each SQL statement
+within search/context retrieval, including ownership checks and graph expansion.
+It is not a total request deadline: hybrid mode issues multiple queries and Vertex
+AI calls retain their separate `EMBEDDING_TIMEOUT_SECONDS` setting.
+PostgreSQL uses transaction-local `statement_timeout` inside a savepoint. Successful
+requests restore the preceding value; failed requests roll back the savepoint,
+restoring it without leaving an aborted transaction or changing pooled defaults.
+SQLite tests skip the PostgreSQL configuration statements. SQLSTATE 57014 (timeout
+or explicit query cancellation) becomes HTTP 504 / RETRIEVAL_QUERY_CANCELLED;
+other database errors are not mislabeled. No migrations are required. Restart the
+API after changing configuration. Live verification can be run with a disposable
+TEST_POSTGRESQL_URL and `pytest tests/test_retrieval_timeout.py -q`.
