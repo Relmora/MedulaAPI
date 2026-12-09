@@ -395,3 +395,186 @@ Confirm persisted create/rename behavior, timezone-aware timestamps, and rejecti
 of workspace deletion while it contains a knowledge base. Unit/API tests use SQLite
 and do not establish PostgreSQL migration correctness. The frontend is implemented; frontend automated tests are deferred. Real PostgreSQL
 integration and remote CI verification remain pending; deletion, transfer, and document upload are out of scope.
+
+
+### Lexical retrieval (issue #40, first slice)
+
+`POST /workspaces/{workspace_id}/knowledge-bases/{knowledge_base_id}/search`
+uses the existing authenticated session and trusted-origin policy. Example body:
+
+```json
+{"query": "Who leads Orion?", "limit": 20, "offset": 0}
+```
+
+The response contains `knowledge_base_id`, `mode: "lexical"`, `items`, `limit`,
+`offset`, and `has_more`. Hits include document name/ID, chunk ID/index, text,
+PostgreSQL rank, content hash, and embedding configuration hash. Private object
+storage keys and vectors are not returned. Missing/foreign scopes return 404;
+unauthenticated requests return 401 and invalid bodies return 422.
+
+This baseline uses English `plainto_tsquery` (all non-stopword terms must match),
+`to_tsvector`, and `ts_rank_cd`; it is not BM25 or semantic question answering.
+Punctuation-only/stopword-only queries return no hits. Only STORED, READY documents
+are searched; partially processed documents are excluded. Ranking ties use the
+indexed row ID. Offset pagination is deterministic for an unchanged index.
+
+Migration `e8f9a0b1c2d3` adds the matching English full-text GIN expression index.
+Apply it manually before measuring query plans/latency. Query timeouts remain
+a separate follow-up. Dense search, fusion, graph
+expansion, context assembly, and page/source-span provenance remain follow-ups.
+
+
+### Dense retrieval
+
+The same search endpoint accepts `{"query": "Who manages Orion?", "mode": "dense"}`.
+The default remains `lexical`. Dense mode embeds the question with Vertex AI's
+RETRIEVAL_QUERY task, then ranks compatible chunks by cosine similarity
+(`score = 1 - cosine_distance`, not a probability). Existing GCP project, model,
+location, dimensions and embedding timeout settings apply; API credentials need
+Vertex AI access. Unauthorized requests never call the embedding provider.
+Only READY/STORED chunks with matching provider/model/dimensions are searched.
+An empty or incompatible index returns an empty list without calling Vertex AI.
+Provider unavailability returns 503; rejected/malformed embeddings return 502.
+There is no silent lexical fallback. Embedding calls can incur provider charges.
+
+Dense ranking currently uses an exact, materialized tenant-scoped candidate set
+for predictable results; it does not use approximate HNSW acceleration. Benchmark
+before scaling. Hybrid fusion and graph/context assembly remain separate steps.
+No schema changes or migrations are required.
+
+
+### Hybrid retrieval
+
+Send `{"query": "Who manages Orion?", "mode": "hybrid", "limit": 20, "offset": 0}`
+to the same search endpoint. After ownership checks, the service retrieves the
+first 100 lexical and first 100 dense candidates and combines their rankings
+with equal-weight reciprocal-rank fusion: `sum(1 / (60 + rank))`, ranks starting
+at one. Raw lexical and cosine scores are not added. The returned `score` is an
+RRF score, not similarity or a probability. Duplicate document/chunk pairs count
+once per channel; ties sort by document ID then chunk ID. Evidence and index
+provenance are retained from the first channel containing the chunk.
+
+Pagination applies AFTER fusion over this fixed candidate window (at most 200
+unique chunks). `has_more` describes that window, not all matching documents;
+offsets past it return no hits. Rankings remain stable across pages only while
+the underlying data and embedding results remain unchanged. Candidate lookahead
+rows are excluded. Empty channels are valid; provider errors still fail the
+request explicitly (no silent fallback). The default remains lexical. Channel
+queries run sequentially using the existing database session. Hybrid mode adds
+embedding cost and both channel latencies. No migrations are needed.
+
+Graph expansion and context assembly are the next separate implementation step.
+
+
+### Context endpoint
+
+`POST /workspaces/{workspace_id}/knowledge-bases/{knowledge_base_id}/context`
+accepts `{"query": "Who leads Orion?", "mode": "hybrid", "max_passages": 10,
+"max_facts": 20, "max_characters": 12000}`. It reuses authorized search, then
+expands one hop from entities on up to 100 edges evidenced by retrieved chunks.
+At most 50 facts and 30 passages may be requested; max_facts=0 disables expansion.
+Neighbors are selected deterministically by relationship ID, not relevance score.
+Only facts joined to current READY/STORED chunks in the authorized scope appear.
+The graph currently records only the first source chunk per deduplicated edge,
+so this endpoint cannot expose all supporting sources or source spans.
+
+The response contains passages, facts (including evidence text), text_context,
+characters_used, and budget_exhausted. Passages are prioritized, followed by facts.
+Whole evidence blocks that cannot fit are skipped; text is never truncated.
+The character budget applies to text_context INCLUDING citation labels and
+separators, not the JSON envelope, and is not a model-token budget. A small budget
+can return no content. Each fact carries its own evidence even when its supporting
+chunk was not selected as a passage. This endpoint supplies context, not an
+LLM-generated answer. No migrations are required. Query plans, retrieval quality,
+latency/timeouts, and live provider/database integration remain release checks.
+
+
+### Apply the lexical GIN index migration manually
+
+From `backend/`, with the intended database configured:
+
+```bash
+uv run --locked alembic current
+uv run --locked alembic upgrade e8f9a0b1c2d3
+uv run --locked alembic current
+```
+
+Expected revision afterward: `e8f9a0b1c2d3`. The migration is already written;
+do not generate another revision. It follows `d7e8f9a0b1c2` and adds
+`ix_chunk_embeddings_text_gin` on `to_tsvector('english'::regconfig, chunk_text)`.
+The normal transactional build includes existing rows, blocks writes to the
+chunk table during creation, and should run with ingestion paused or during a
+maintenance window. New/updated rows maintain the index automatically; no
+re-ingestion is needed. The model only declares the index, and does not create
+it at application startup. SQLite test schema creation omits this PostgreSQL-only
+index. Index existence does not guarantee selection by the planner, especially
+on small tables; representative EXPLAIN ANALYZE verification remains pending.
+
+
+### Retrieval database timeouts
+
+`RETRIEVAL_STATEMENT_TIMEOUT_MS=5000` (1–120000 ms) limits each SQL statement
+within search/context retrieval, including ownership checks and graph expansion.
+It is not a total request deadline: hybrid mode issues multiple queries and Vertex
+AI calls retain their separate `EMBEDDING_TIMEOUT_SECONDS` setting.
+PostgreSQL uses transaction-local `statement_timeout` inside a savepoint. Successful
+requests restore the preceding value; failed requests roll back the savepoint,
+restoring it without leaving an aborted transaction or changing pooled defaults.
+SQLite tests skip the PostgreSQL configuration statements. SQLSTATE 57014 (timeout
+or explicit query cancellation) becomes HTTP 504 / RETRIEVAL_QUERY_CANCELLED;
+other database errors are not mislabeled. No migrations are required. Restart the
+API after changing configuration. Live verification can be run with a disposable
+TEST_POSTGRESQL_URL and `pytest tests/test_retrieval_timeout.py -q`.
+
+
+### Worker RabbitMQ heartbeats during ingestion
+
+The consumer runs document processing on one background thread while the
+connection-owning thread pumps RabbitMQ I/O every 0.2 seconds. Broker operations,
+including acknowledgements, remain on the connection thread. This prevents slow
+embedding/extraction calls from starving the 60-second heartbeat. Processing stays
+serial and the existing database lease heartbeat remains independent. Unexpected
+processing errors are not acknowledged. Genuine broker disconnects still terminate
+the worker: restart it; unacknowledged messages and database lease recovery govern
+redelivery. No migrations or heartbeat disabling are required.
+
+The outbox publisher closes its broker connection when a batch finds no work.
+It reconnects lazily for the next publication, avoiding idle heartbeat expiry
+without keeping a second I/O thread. This trades an extra connection setup per
+isolated burst for simple idle behavior. Restart the publisher to apply changes.
+
+
+### Context quality update: shared evidence and scoped roles
+
+The `/context` response contract now has `evidence: [{evidence_id, text, sources}]`.
+Each source contains document_id, chunk_id, and content_hash. Passages and facts
+reference evidence_id instead of repeating text/evidence fields; `/search` is
+unchanged. Identical exact text across documents shares one evidence entry and
+one representative passage, retaining both source citations. `text_context`
+renders each evidence body once and facts reference its ID. Citation labels,
+additional source references, and fact lines all count toward max_characters.
+Whole additions are rolled back if they cannot fit, avoiding dangling references.
+Clients consuming the previous context shape must read text via evidence_id.
+
+Graph seeds now match complete entity names mentioned in the question, within
+the bounded retrieved-chunk seed set. Ownership questions prioritize/filter to
+LEADS, OWNS, and HAS_ROLE. No recognized entity yields passages without graph
+facts, rather than unrelated graph expansion. Alias resolution and semantic
+fact reranking are not yet implemented. Candidate scanning remains bounded
+(100 seed edges, at most 200 expanded candidates), so recall is not exhaustive.
+
+Extraction prompt v2 preserves activity scope and distinguishes project leadership
+from leadership of a review/feature. Deterministic validation requires endpoints
+in evidence and conservatively checks explicit English LEADS/OWNS constructions.
+The same checks suppress unsupported legacy LEADS/OWNS facts in context responses.
+These checks are not general semantic entailment: indirect wording, pronouns,
+other languages, and some valid paraphrases can be omitted; other predicates
+only receive endpoint-presence checks. Live extraction quality still needs review.
+
+Restart the ingestion worker to use the new prompt and restart the API to use the
+new context contract. No migration is required. Stored graph rows/artifacts are
+not rewritten or deleted. The existing graph store is additive: re-uploading into
+the same KB does not remove old bad edges. For a clean extraction retest, use a
+new test knowledge base and upload the sample once; old-KB cleanup/reconciliation
+needs a separate explicit data repair. Existing retrieval can be retested now,
+because the read-time role guard also applies to already stored facts.

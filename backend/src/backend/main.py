@@ -8,6 +8,7 @@ from backend.errors import install_error_handlers
 from backend.knowledge_bases.routes import router as knowledge_base_router
 from backend.logging import configure_logging
 from backend.middleware import RequestLoggingMiddleware
+from backend.retrieval.routes import router as retrieval_router
 from backend.workspaces.routes import router as workspace_router
 
 settings = Settings()
@@ -37,3 +38,5 @@ app.include_router(workspace_router)
 
 app.include_router(knowledge_base_router)
 app.include_router(document_router)
+
+app.include_router(retrieval_router)

@@ -113,6 +113,10 @@ class OutboxPublisherRunner:
                 consecutive_failures = 0
                 self._log_batch(result)
                 if result.claimed == 0 and not self._stop_event.is_set():
+                    # BlockingConnection is not pumped while polling PostgreSQL.
+                    # Release an idle connection rather than miss broker heartbeats;
+                    # the transport reconnects lazily on the next publication.
+                    self._transport.close()
                     self._stop_event.wait(self._poll_seconds)
         finally:
             try:
