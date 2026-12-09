@@ -441,3 +441,26 @@ Dense ranking currently uses an exact, materialized tenant-scoped candidate set
 for predictable results; it does not use approximate HNSW acceleration. Benchmark
 before scaling. Hybrid fusion and graph/context assembly remain separate steps.
 No schema changes or migrations are required.
+
+
+### Hybrid retrieval
+
+Send `{"query": "Who manages Orion?", "mode": "hybrid", "limit": 20, "offset": 0}`
+to the same search endpoint. After ownership checks, the service retrieves the
+first 100 lexical and first 100 dense candidates and combines their rankings
+with equal-weight reciprocal-rank fusion: `sum(1 / (60 + rank))`, ranks starting
+at one. Raw lexical and cosine scores are not added. The returned `score` is an
+RRF score, not similarity or a probability. Duplicate document/chunk pairs count
+once per channel; ties sort by document ID then chunk ID. Evidence and index
+provenance are retained from the first channel containing the chunk.
+
+Pagination applies AFTER fusion over this fixed candidate window (at most 200
+unique chunks). `has_more` describes that window, not all matching documents;
+offsets past it return no hits. Rankings remain stable across pages only while
+the underlying data and embedding results remain unchanged. Candidate lookahead
+rows are excluded. Empty channels are valid; provider errors still fail the
+request explicitly (no silent fallback). The default remains lexical. Channel
+queries run sequentially using the existing database session. Hybrid mode adds
+embedding cost and both channel latencies. No migrations are needed.
+
+Graph expansion and context assembly are the next separate implementation step.

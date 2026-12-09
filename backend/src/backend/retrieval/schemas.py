@@ -10,7 +10,7 @@ class SearchRequest(BaseModel):
     query: Annotated[
         str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
     ]
-    mode: Literal["lexical", "dense"] = "lexical"
+    mode: Literal["lexical", "dense", "hybrid"] = "lexical"
     limit: int = Field(default=20, ge=1, le=100)
     offset: int = Field(default=0, ge=0, le=10000)
 
@@ -28,7 +28,7 @@ class SearchHit(BaseModel):
 
 class SearchResponse(BaseModel):
     knowledge_base_id: UUID
-    mode: Literal["lexical", "dense"] = "lexical"
+    mode: Literal["lexical", "dense", "hybrid"] = "lexical"
     items: list[SearchHit]
     limit: int
     offset: int

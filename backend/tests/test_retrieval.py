@@ -70,7 +70,7 @@ def test_search_denies_foreign_and_mismatched_scopes_before_query(clients, monke
         {"query": "x" * 2001},
         {"query": "x", "limit": 101},
         {"query": "x", "offset": -1},
-        {"query": "x", "mode": "hybrid"},
+        {"query": "x", "mode": "invalid"},
     ],
 )
 def test_search_rejects_invalid_requests(clients, payload):
