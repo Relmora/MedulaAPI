@@ -542,3 +542,39 @@ The outbox publisher closes its broker connection when a batch finds no work.
 It reconnects lazily for the next publication, avoiding idle heartbeat expiry
 without keeping a second I/O thread. This trades an extra connection setup per
 isolated burst for simple idle behavior. Restart the publisher to apply changes.
+
+
+### Context quality update: shared evidence and scoped roles
+
+The `/context` response contract now has `evidence: [{evidence_id, text, sources}]`.
+Each source contains document_id, chunk_id, and content_hash. Passages and facts
+reference evidence_id instead of repeating text/evidence fields; `/search` is
+unchanged. Identical exact text across documents shares one evidence entry and
+one representative passage, retaining both source citations. `text_context`
+renders each evidence body once and facts reference its ID. Citation labels,
+additional source references, and fact lines all count toward max_characters.
+Whole additions are rolled back if they cannot fit, avoiding dangling references.
+Clients consuming the previous context shape must read text via evidence_id.
+
+Graph seeds now match complete entity names mentioned in the question, within
+the bounded retrieved-chunk seed set. Ownership questions prioritize/filter to
+LEADS, OWNS, and HAS_ROLE. No recognized entity yields passages without graph
+facts, rather than unrelated graph expansion. Alias resolution and semantic
+fact reranking are not yet implemented. Candidate scanning remains bounded
+(100 seed edges, at most 200 expanded candidates), so recall is not exhaustive.
+
+Extraction prompt v2 preserves activity scope and distinguishes project leadership
+from leadership of a review/feature. Deterministic validation requires endpoints
+in evidence and conservatively checks explicit English LEADS/OWNS constructions.
+The same checks suppress unsupported legacy LEADS/OWNS facts in context responses.
+These checks are not general semantic entailment: indirect wording, pronouns,
+other languages, and some valid paraphrases can be omitted; other predicates
+only receive endpoint-presence checks. Live extraction quality still needs review.
+
+Restart the ingestion worker to use the new prompt and restart the API to use the
+new context contract. No migration is required. Stored graph rows/artifacts are
+not rewritten or deleted. The existing graph store is additive: re-uploading into
+the same KB does not remove old bad edges. For a clean extraction retest, use a
+new test knowledge base and upload the sample once; old-KB cleanup/reconciliation
+needs a separate explicit data repair. Existing retrieval can be retested now,
+because the read-time role guard also applies to already stored facts.

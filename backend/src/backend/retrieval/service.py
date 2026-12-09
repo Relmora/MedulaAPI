@@ -83,7 +83,12 @@ def _retrieve_context(db, user, workspace_id, knowledge_base_id, request):
         ),
     )
     facts = graph.expand(
-        db, workspace_id, knowledge_base_id, result.items, request.max_facts
+        db,
+        workspace_id,
+        knowledge_base_id,
+        result.items,
+        request.max_facts,
+        query=request.query,
     )
     return context.assemble(knowledge_base_id, request, result.items, facts)
 

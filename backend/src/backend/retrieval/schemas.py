@@ -60,11 +60,48 @@ class GraphFact(BaseModel):
     content_hash: str
 
 
+class EvidenceSource(BaseModel):
+    document_id: UUID
+    chunk_id: UUID
+    content_hash: str
+
+
+class ContextEvidence(BaseModel):
+    evidence_id: str
+    text: str
+    sources: list[EvidenceSource]
+
+
+class ContextPassage(BaseModel):
+    document_id: UUID
+    document_name: str
+    chunk_id: UUID
+    chunk_index: int
+    score: float
+    content_hash: str
+    embedding_config_hash: str
+    evidence_id: str
+
+
+class ContextFact(BaseModel):
+    relationship_id: UUID
+    subject_id: UUID
+    subject: str
+    predicate: str
+    object_id: UUID
+    object: str
+    document_id: UUID
+    chunk_id: UUID
+    content_hash: str
+    evidence_id: str
+
+
 class ContextResponse(BaseModel):
     knowledge_base_id: UUID
     mode: Literal["lexical", "dense", "hybrid"]
-    passages: list[SearchHit]
-    facts: list[GraphFact]
+    passages: list[ContextPassage]
+    facts: list[ContextFact]
+    evidence: list[ContextEvidence]
     text_context: str
     characters_used: int
     budget_exhausted: bool

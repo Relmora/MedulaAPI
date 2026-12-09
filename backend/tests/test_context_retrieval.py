@@ -41,8 +41,8 @@ def test_context_budget_counts_citations_and_never_cuts_evidence():
     request = ContextRequest(query="Orion")
     evidence = fact()
     result = context.assemble(uuid4(), request, [hit(1)], [evidence])
-    assert result.passages == [hit(1)]
-    assert result.facts == [evidence]
+    assert result.passages[0].chunk_id == hit(1).chunk_id
+    assert result.facts[0].relationship_id == evidence.relationship_id
     assert evidence.evidence in result.text_context
     assert str(evidence.chunk_id) in result.text_context
     assert result.characters_used == len(result.text_context)
@@ -103,7 +103,7 @@ def test_graph_uses_ready_scoped_chunk_evidence(graph_database):
                     document_id=doc.id,
                     chunk_id=chunk_id,
                     chunk_index=index,
-                    chunk_text="Meera leads Orion",
+                    chunk_text="Meera leads Orion. Orion depends on Security.",
                     content_hash="a" * 64,
                     embedding_provider="vertex-ai",
                     embedding_model="test",
@@ -142,7 +142,10 @@ def test_graph_uses_ready_scoped_chunk_evidence(graph_database):
     with factory() as db:
         facts = graph.expand(db, workspace_id, kb_id, seeds[:1], 20)
         assert len(facts) == 2
-        assert all(item.evidence == "Meera leads Orion" for item in facts)
+        assert all(
+            item.evidence == "Meera leads Orion. Orion depends on Security."
+            for item in facts
+        )
         assert len(graph.expand(db, workspace_id, kb_id, seeds, 1)) == 1
         assert graph.expand(db, workspace_id, kb_id, seeds, 0) == []
         assert graph.expand(db, uuid4(), kb_id, seeds, 20) == []
@@ -152,3 +155,79 @@ def test_graph_uses_ready_scoped_chunk_evidence(graph_database):
         db.get(Document, document.id).processing_status = "PROCESSING"
         db.flush()
         assert graph.expand(db, workspace_id, kb_id, seeds, 20) == []
+
+
+def test_question_selects_orion_ownership_and_excludes_stale_wrong_role(graph_database):
+    factory = graph_database
+    document = add_document(factory, "question")
+    text = "Meera leads the Orion project. Arjun leads the security review for Orion. Daniel leads Atlas. Atlas uses MySQL."
+    with factory() as db, db.begin():
+        doc = db.get(Document, document.id)
+        doc.processing_status = "READY"
+        kb = db.get(KnowledgeBase, doc.knowledge_base_id)
+        workspace_id, kb_id = kb.workspace_id, kb.id
+        nodes = {
+            name: Entity(
+                knowledge_base_id=kb_id,
+                name=name,
+                normalized_name=name.lower(),
+                entity_type="THING",
+            )
+            for name in ("Meera", "Orion", "Arjun", "Daniel", "Atlas", "MySQL")
+        }
+        db.add_all(nodes.values())
+        db.flush()
+        chunk_id = uuid4()
+        db.add(
+            IndexedChunk(
+                workspace_id=workspace_id,
+                knowledge_base_id=kb_id,
+                document_id=doc.id,
+                chunk_id=chunk_id,
+                chunk_index=0,
+                chunk_text=text,
+                content_hash="a" * 64,
+                embedding_provider="vertex-ai",
+                embedding_model="test",
+                embedding_dimensions=768,
+                embedding_config_hash="b" * 64,
+                embedding=[1.0] * 768,
+                source_object_key="private",
+            )
+        )
+        for source, predicate, target in (
+            ("Meera", "LEADS", "Orion"),
+            ("Arjun", "LEADS", "Orion"),
+            ("Daniel", "LEADS", "Atlas"),
+            ("Atlas", "USES", "MySQL"),
+        ):
+            db.add(
+                EntityRelationship(
+                    knowledge_base_id=kb_id,
+                    subject_entity_id=nodes[source].id,
+                    object_entity_id=nodes[target].id,
+                    predicate=predicate,
+                    document_id=doc.id,
+                    chunk_id=chunk_id,
+                )
+            )
+        seed = hit(1).model_copy(
+            update={"document_id": doc.id, "chunk_id": chunk_id, "text": text}
+        )
+    with factory() as db:
+        facts = graph.expand(
+            db, workspace_id, kb_id, [seed], 10, query="Who manages Orion?"
+        )
+        assert [(f.subject, f.predicate, f.object) for f in facts] == [
+            ("Meera", "LEADS", "Orion")
+        ]
+        assert (
+            graph.expand(
+                db, workspace_id, kb_id, [seed], 10, query="Who manages Unknown?"
+            )
+            == []
+        )
+        assert (
+            graph.expand(db, uuid4(), kb_id, [seed], 10, query="Who manages Orion?")
+            == []
+        )
