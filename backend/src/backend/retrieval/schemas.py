@@ -33,3 +33,38 @@ class SearchResponse(BaseModel):
     limit: int
     offset: int
     has_more: bool
+
+
+class ContextRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    mode: Literal["lexical", "dense", "hybrid"] = "hybrid"
+    max_passages: int = Field(default=10, ge=1, le=30)
+    max_facts: int = Field(default=20, ge=0, le=50)
+    max_characters: int = Field(default=12000, ge=100, le=50000)
+
+
+class GraphFact(BaseModel):
+    relationship_id: UUID
+    subject_id: UUID
+    subject: str
+    predicate: str
+    object_id: UUID
+    object: str
+    document_id: UUID
+    chunk_id: UUID
+    evidence: str
+    content_hash: str
+
+
+class ContextResponse(BaseModel):
+    knowledge_base_id: UUID
+    mode: Literal["lexical", "dense", "hybrid"]
+    passages: list[SearchHit]
+    facts: list[GraphFact]
+    text_context: str
+    characters_used: int
+    budget_exhausted: bool

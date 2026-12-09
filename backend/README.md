@@ -464,3 +464,26 @@ queries run sequentially using the existing database session. Hybrid mode adds
 embedding cost and both channel latencies. No migrations are needed.
 
 Graph expansion and context assembly are the next separate implementation step.
+
+
+### Context endpoint
+
+`POST /workspaces/{workspace_id}/knowledge-bases/{knowledge_base_id}/context`
+accepts `{"query": "Who leads Orion?", "mode": "hybrid", "max_passages": 10,
+"max_facts": 20, "max_characters": 12000}`. It reuses authorized search, then
+expands one hop from entities on up to 100 edges evidenced by retrieved chunks.
+At most 50 facts and 30 passages may be requested; max_facts=0 disables expansion.
+Neighbors are selected deterministically by relationship ID, not relevance score.
+Only facts joined to current READY/STORED chunks in the authorized scope appear.
+The graph currently records only the first source chunk per deduplicated edge,
+so this endpoint cannot expose all supporting sources or source spans.
+
+The response contains passages, facts (including evidence text), text_context,
+characters_used, and budget_exhausted. Passages are prioritized, followed by facts.
+Whole evidence blocks that cannot fit are skipped; text is never truncated.
+The character budget applies to text_context INCLUDING citation labels and
+separators, not the JSON envelope, and is not a model-token budget. A small budget
+can return no content. Each fact carries its own evidence even when its supporting
+chunk was not selected as a passage. This endpoint supplies context, not an
+LLM-generated answer. No migrations are required. Query plans, retrieval quality,
+latency/timeouts, and live provider/database integration remain release checks.

@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.knowledge_bases.service import get_knowledge_base
 from backend.models import User
-from backend.retrieval import dense, fusion, lexical
+from backend.retrieval import context, dense, fusion, graph, lexical
 from backend.retrieval.schemas import SearchRequest, SearchResponse
 
 
@@ -51,3 +51,21 @@ def search(
         offset=request.offset,
         has_more=len(hits) > request.limit,
     )
+
+
+def retrieve_context(db, user, workspace_id, knowledge_base_id, request):
+    result = search(
+        db,
+        user,
+        workspace_id,
+        knowledge_base_id,
+        SearchRequest(
+            query=request.query,
+            mode=request.mode,
+            limit=request.max_passages,
+        ),
+    )
+    facts = graph.expand(
+        db, workspace_id, knowledge_base_id, result.items, request.max_facts
+    )
+    return context.assemble(knowledge_base_id, request, result.items, facts)
