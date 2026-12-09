@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 from collections.abc import Sequence
 from typing import Protocol
 
@@ -71,7 +72,28 @@ class VertexAIEmbeddingProvider:
     def dimensions(self) -> int:
         return self._dimensions
 
+    def close(self) -> None:
+        self._client.close()
+
+    def embed_query(self, text: str) -> tuple[float, ...]:
+        vectors = self._embed((text,), task_type="RETRIEVAL_QUERY")
+        if (
+            len(vectors) != 1
+            or len(vectors[0]) != self.dimensions
+            or not all(math.isfinite(value) for value in vectors[0])
+            or not any(vectors[0])
+        ):
+            raise EmbeddingError(
+                "EMBED_PROVIDER_OUTPUT_INVALID", "Invalid query embedding."
+            )
+        return vectors[0]
+
     def embed(self, texts: tuple[str, ...]) -> tuple[tuple[float, ...], ...]:
+        return self._embed(texts, task_type="RETRIEVAL_DOCUMENT")
+
+    def _embed(
+        self, texts: tuple[str, ...], *, task_type: str
+    ) -> tuple[tuple[float, ...], ...]:
         if not texts or any(not text.strip() for text in texts):
             raise EmbeddingError(
                 "EMBED_INPUT_INVALID",
@@ -82,7 +104,7 @@ class VertexAIEmbeddingProvider:
                 model=self.model_name,
                 contents=list(texts),
                 config=genai_types.EmbedContentConfig(
-                    task_type="RETRIEVAL_DOCUMENT",
+                    task_type=task_type,
                     output_dimensionality=self.dimensions,
                     auto_truncate=False,
                 ),

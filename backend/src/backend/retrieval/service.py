@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 
 from backend.knowledge_bases.service import get_knowledge_base
 from backend.models import User
-from backend.retrieval import lexical
+from backend.retrieval import dense, lexical
 from backend.retrieval.schemas import SearchRequest, SearchResponse
 
 
@@ -18,9 +18,11 @@ def search(
     request: SearchRequest,
 ) -> SearchResponse:
     get_knowledge_base(db, user, workspace_id, knowledge_base_id)
-    hits = lexical.search(db, workspace_id, knowledge_base_id, request)
+    channel = dense if request.mode == "dense" else lexical
+    hits = channel.search(db, workspace_id, knowledge_base_id, request)
     return SearchResponse(
         knowledge_base_id=knowledge_base_id,
+        mode=request.mode,
         items=hits[: request.limit],
         limit=request.limit,
         offset=request.offset,

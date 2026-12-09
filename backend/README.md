@@ -422,3 +422,22 @@ No migration is required for this slice: vectors are computed at query time.
 Before production, add a matching full-text GIN index through a reviewed migration,
 measure query plans/latency, and add query timeouts. Dense search, fusion, graph
 expansion, context assembly, and page/source-span provenance remain follow-ups.
+
+
+### Dense retrieval
+
+The same search endpoint accepts `{"query": "Who manages Orion?", "mode": "dense"}`.
+The default remains `lexical`. Dense mode embeds the question with Vertex AI's
+RETRIEVAL_QUERY task, then ranks compatible chunks by cosine similarity
+(`score = 1 - cosine_distance`, not a probability). Existing GCP project, model,
+location, dimensions and embedding timeout settings apply; API credentials need
+Vertex AI access. Unauthorized requests never call the embedding provider.
+Only READY/STORED chunks with matching provider/model/dimensions are searched.
+An empty or incompatible index returns an empty list without calling Vertex AI.
+Provider unavailability returns 503; rejected/malformed embeddings return 502.
+There is no silent lexical fallback. Embedding calls can incur provider charges.
+
+Dense ranking currently uses an exact, materialized tenant-scoped candidate set
+for predictable results; it does not use approximate HNSW acceleration. Benchmark
+before scaling. Hybrid fusion and graph/context assembly remain separate steps.
+No schema changes or migrations are required.

@@ -30,6 +30,6 @@ def search(
     db: Annotated[Session, Depends(get_db_session)],
     user: Annotated[User, Depends(get_current_user)],
 ) -> SearchResponse:
-    """Search READY documents using English full-text ranking and chunk citations."""
+    """Search READY documents using lexical or dense ranking, with chunk citations."""
     response.headers["Cache-Control"] = "no-store"
     return service.search(db, user, workspace_id, knowledge_base_id, payload)
