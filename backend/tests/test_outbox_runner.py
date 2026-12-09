@@ -191,3 +191,17 @@ def test_publisher_identity_is_unique_and_bounded():
 
     assert first != second
     assert len(first) <= 200
+
+
+def test_idle_connection_is_closed_before_poll_wait():
+    instance, publisher, transport, engine, event = runner([EMPTY_BATCH])
+    closed_during_wait = []
+    original_wait = event.wait
+
+    def check_wait(timeout=None):
+        closed_during_wait.append(transport.closed)
+        return original_wait(timeout)
+
+    event.wait = check_wait
+    instance.run()
+    assert closed_during_wait == [True]

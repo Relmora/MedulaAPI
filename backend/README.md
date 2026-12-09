@@ -525,3 +525,20 @@ or explicit query cancellation) becomes HTTP 504 / RETRIEVAL_QUERY_CANCELLED;
 other database errors are not mislabeled. No migrations are required. Restart the
 API after changing configuration. Live verification can be run with a disposable
 TEST_POSTGRESQL_URL and `pytest tests/test_retrieval_timeout.py -q`.
+
+
+### Worker RabbitMQ heartbeats during ingestion
+
+The consumer runs document processing on one background thread while the
+connection-owning thread pumps RabbitMQ I/O every 0.2 seconds. Broker operations,
+including acknowledgements, remain on the connection thread. This prevents slow
+embedding/extraction calls from starving the 60-second heartbeat. Processing stays
+serial and the existing database lease heartbeat remains independent. Unexpected
+processing errors are not acknowledged. Genuine broker disconnects still terminate
+the worker: restart it; unacknowledged messages and database lease recovery govern
+redelivery. No migrations or heartbeat disabling are required.
+
+The outbox publisher closes its broker connection when a batch finds no work.
+It reconnects lazily for the next publication, avoiding idle heartbeat expiry
+without keeping a second I/O thread. This trades an extra connection setup per
+isolated burst for simple idle behavior. Restart the publisher to apply changes.

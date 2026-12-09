@@ -66,6 +66,11 @@ class FakeConnection:
         self.is_open = True
         self.channel_instance = FakeChannel()
 
+    def process_data_events(self, time_limit):
+        import time
+
+        time.sleep(0.001)
+
     def channel(self):
         return self.channel_instance
 
@@ -152,3 +157,57 @@ def test_consumer_uses_durable_topology_manual_ack_and_bounded_prefetch():
     assert channel.rejected == [
         {"delivery_tag": 19, "requeue": False},
     ]
+
+
+def test_slow_handler_keeps_io_running_and_acks_on_connection_thread():
+    from threading import Event, get_ident
+
+    from backend.ingestion.rabbitmq import build_delivery_callback
+
+    release = Event()
+    main_thread = get_ident()
+    worker_threads = []
+    pump_threads = []
+    ack_threads = []
+
+    class SlowHandler:
+        def handle(self, body):
+            worker_threads.append(get_ident())
+            assert release.wait(timeout=2)
+            return HandleResult(
+                HandleDisposition.CLAIMED, delivery_outcome=DeliveryOutcome.ACKNOWLEDGE
+            )
+
+    class Channel(FakeChannel):
+        def basic_ack(self, **values):
+            ack_threads.append(get_ident())
+            super().basic_ack(**values)
+
+    def process_events():
+        pump_threads.append(get_ident())
+        release.set()
+
+    channel = Channel()
+    callback = build_delivery_callback(SlowHandler(), process_events=process_events)
+    callback(channel, SimpleNamespace(delivery_tag=42), SimpleNamespace(), b"slow")
+    assert pump_threads and set(pump_threads) == {main_thread}
+    assert worker_threads[0] != main_thread
+    assert ack_threads == [main_thread]
+    assert channel.acknowledged == [{"delivery_tag": 42}]
+
+
+def test_handler_failure_is_not_acknowledged():
+    import pytest
+
+    from backend.ingestion.rabbitmq import build_delivery_callback
+
+    class BrokenHandler:
+        def handle(self, body):
+            raise ValueError("failed processing")
+
+    channel = FakeChannel()
+    callback = build_delivery_callback(BrokenHandler(), process_events=lambda: None)
+    with pytest.raises(ValueError, match="failed processing"):
+        callback(channel, SimpleNamespace(delivery_tag=42), SimpleNamespace(), b"bad")
+    assert channel.acknowledged == []
+    assert channel.rejected == []
